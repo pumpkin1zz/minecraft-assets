@@ -3,31 +3,29 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](requirements.txt)
 
-面向 AI Coding Agent（Antigravity / Claude Code / Codex / OpenClaw 等兼容 Agent Skills 规范的代理）的 **Minecraft 原版 `16x` 风格美术资产制作 Skill**。覆盖 `java_block` 3D 方块建模、纯 Python 声明式 `16x` 像素纹理绘制与自动红绿门禁校验，并预留了 3D 物品模型、实体与 GeckoLib 动画扩展管线。
+面向 AI Coding Agent（Antigravity / Claude Code / Codex / OpenClaw 等兼容 Agent Skills 规范的代理）的 **Minecraft 原版 `16x` 风格美术资产制作 Skill**。聚焦两类成熟资产——**原版 16x 方块 3D 模型（`java_block`）**与**纯 Python 声明式 16x 像素纹理绘制**，全流程围绕**目标—原则—验收**执行，并内置自动化红绿门禁校验。
 
 > **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
 
 ---
 
-## 效果示例（Step 0 自动渲染 2×2 正交三视图与纯剪影测试）
+## 效果示例（自动渲染 2×2 正交三视图与纯剪影测试）
 
-![Step 0 2×2 正交三视图与剪影测试示例](docs/blueprint-example.png)
+![2×2 正交三视图与剪影测试示例](docs/blueprint-example.png)
 
 ---
 
 ## 核心特性
 
-* **路由式轻量化架构**：[`SKILL.md`](SKILL.md) 作为总路由中枢，按资产类型按需加载对应管线与参考手册，避免冗长规则挤占上下文。
+* **精简的目标—原则—验收架构**：[`SKILL.md`](SKILL.md) 仅按需分流到两条成熟管线与对应参考手册，控制上下文负担并保持验收标准可核查。
 * **方块 3D 模型管线（[`workflows/block-model.md`](workflows/block-model.md)）**：
-  * **Step 0 先图后模**：纯 Python 脚本渲染标准 2×2 正交三视图（侧/正/顶 + 纯剪影测试），确认造型后再动手建 3D 模型；
-  * **原版 16x 纪律**：严格整数尺寸零 Mixels、2 面平面 + 硬边二值透明、背面剔除内向透视壳（玻璃/光晕）、多格方块 `[0..32]` 网格对齐、耕地作物 `#` 井字平面与 `Y = -1` 沉降；
-  * **双门禁验收**：静态融合面与 UV 密度脚本校验（`validate_model.py`）+ Blockbench 离线多视角渲染终审。
-* **纯 Python 像素纹理管线（[`workflows/texture-art.md`](workflows/texture-art.md)）**：
-  * **零外部绘图软件依赖**：无需 Photoshop 或 Aseprite，纯声明式 JSON 网格即可编译 PNG 贴图；
-  * **6 步规范闭环**：剪影定形 → 部位与物理材质标注 → 固有色与 Hue-shifted 色阶表 → 材质化黑白灰明度图 → 彩色精修 → 自动质检；
-  * **全过程可视化交付**：自动输出物品 5 阶段过程分解图（含 MC 背包槽位 `1×`/`4×` 预览）与方块 `3×3` 无缝平铺墙 + 3D 等轴立体预览；
+  * **语义结构表 + 2×2 正交三视图门禁**：建模前先列语义结构部位表，并用纯 Python 脚本渲染标准 2×2 正交三视图（侧/正/顶 + 纯剪影测试，支持 2 面 `cutout`、外向玻璃框立方体 `face_cutouts` 与内向透视壳 `only_faces`），待确认后再动工；
+  * **原版 16x 纪律**：严格 `16x` 像素密度零 Mixels（主体整数尺寸、单轴薄饰件支持 `0.5`/`0.25` 厚度与 1:1 裁取）、2 面平面 + 硬边二值透明、套壳覆层与透明玻璃/液体容器工艺、多格方块 `[0..32]` 网格对齐、耕地作物 `#` 井字平面与 `Y = -1` 沉降；
+  * **双铁证验收**：自动化红绿门禁校验（`validate_model.py`，含静态融合面、内嵌纹理一致性与 UV 密度检查）+ Blockbench 离线 4 视角渲染终审。
+* **基础像素纹理管线（[`workflows/texture-art.md`](workflows/texture-art.md)）**：
+  * **零外部绘图软件依赖**：无需 Photoshop 或 Aseprite，纯 Python 声明式 JSON 网格即可编译 PNG 贴图（`compile_pixel_atlas.py`，支持 `--allow-rotate` 旋转装箱与原地精绘）；
+  * **规范化着色与过程交付**：覆盖物品 `16×16` 图标、方块无缝平铺贴图与模型贴图原地精绘，遵循受控 Hue-shift 色阶、跨材质明度分层与统一光源，自动输出物品 5 阶段过程分解图（含 MC 背包槽位预览）与方块 `3×3` 平铺墙 + 3D 等轴立体预览；
   * **像素病自动门禁（`validate_texture.py`）**：自动检测半透明脏像素、死黑纯黑、直梯色阶（Straight Ramp）、低反差、孤立噪点、外框漏描边/投影错觉、斜向阶梯条纹带（Staircase Banding）与方块平铺接缝跳变。
-* **后续扩展骨架**：已预留 [`workflows/item-model.md`](workflows/item-model.md)、[`workflows/entity-model.md`](workflows/entity-model.md) 与 [`workflows/animation.md`](workflows/animation.md)。
 
 ---
 
@@ -35,31 +33,24 @@
 
 ```text
 minecraft-assets/
-├── SKILL.md                                   # Agent Skill 总路由与全局不变量
+├── SKILL.md                                   # Agent Skill 总纲（分流、目标、原则与验收）
 ├── README.md                                  # 项目说明与安装指引
 ├── LICENSE                                    # Apache License 2.0
 ├── requirements.txt                           # Python 依赖（仅 Pillow）
 ├── docs/
-│   └── blueprint-example.png                  # Step 0 2×2 正交三视图展示配图
+│   └── blueprint-example.png                  # 2×2 正交三视图展示配图
 ├── workflows/
 │   ├── block-model.md                         # 方块 3D 模型管线（java_block）
-│   ├── texture-art.md                         # 纯 Python 声明式 16x 像素纹理管线
-│   ├── item-model.md                          # 3D 物品与 display 展示位（预留）
-│   ├── entity-model.md                        # 实体与 GeckoLib 骨骼建模（预留）
-│   └── animation.md                           # GeckoLib / Blockbench 关键帧动画（预留）
+│   └── texture-art.md                         # 基础 16x 像素纹理绘制管线
 ├── references/
-│   ├── minecraft-style-guide.md               # 原版 16x 建模与像素画风格核对表
-│   ├── material-rendering-guide.md            # 六大物理材质明度、笔触与描边指南
-│   ├── vanilla-quantitative-benchmarks.md     # java_block 抽象工程量化基准
-│   ├── botanical-modeling.md                  # 植物、花卉、农作物与盆栽构型参考
-│   └── java-block-mcp.md                      # Blockbench 5.x MCP 实操与坐标系参考
-├── scripts/
-│   ├── render_blueprint.py                    # Step 0 2×2 正交三视图与剪影渲染器
-│   ├── compile_pixel_atlas.py                 # 声明式像素网格/图集编译器与过程图生成器
-│   ├── validate_model.py                      # 3D 模型红绿门禁校验器（.bbmodel / .json）
-│   └── validate_texture.py                    # 像素纹理红绿门禁校验器（item / block / model）
-└── evals/
-    └── benchmarks.md                          # 分管线固定回归考题与 5 维盲审打分表
+│   ├── minecraft-style-guide.md               # 原版 16x 造型与像素画工艺参考
+│   ├── material-rendering-guide.md            # 六大基础材质明暗、色相与轮廓参考
+│   └── botanical-modeling.md                  # 植物、花卉与农作物构型参考
+└── scripts/
+    ├── render_blueprint.py                    # 2×2 正交三视图与剪影渲染器
+    ├── compile_pixel_atlas.py                 # 声明式像素网格/图集编译器与过程图生成器
+    ├── validate_model.py                      # 3D 模型红绿门禁校验器（.bbmodel / .json）
+    └── validate_texture.py                    # 像素纹理红绿门禁校验器（item / block / model）
 ```
 
 ---
@@ -69,7 +60,7 @@ minecraft-assets/
 | 管线 | 必需依赖 | 说明 |
 | :--- | :--- | :--- |
 | **像素纹理绘制（`texture-art`）** | `Python 3.10+`、`Pillow` | 纯 Python 运行，零外部绘图软件依赖 |
-| **3D 方块建模（`block-model`）** | `Python 3.10+`、`Pillow` + **Blockbench 5.x（含 MCP 插件）** | Step 0 设计图与脚本校验纯 Python 运行；Step 2–5 需连接 Blockbench MCP |
+| **3D 方块建模（`block-model`）** | `Python 3.10+`、`Pillow` + **Blockbench 5.x（含 MCP 插件）** | 三视图与脚本校验纯 Python 运行；建模、绑定贴图与多视角拍摄需连接 Blockbench MCP |
 
 安装 Python 依赖：
 

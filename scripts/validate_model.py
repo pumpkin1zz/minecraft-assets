@@ -33,6 +33,7 @@ from PIL import Image
 
 EPS = 1e-4
 VALID_VANILLA_ANGLES = (-45.0, -22.5, 0.0, 22.5, 45.0)
+VALID_THIN_THICKNESSES = (0.25, 0.5)
 ALL_FACES = ("north", "south", "east", "west", "up", "down")
 REQUIRED_DISPLAY_SLOTS = (
     "gui",
@@ -49,6 +50,14 @@ def is_close_int(v: float, tol: float = EPS) -> bool:
 
 def is_close_half(v: float, tol: float = EPS) -> bool:
     return abs(v * 2.0 - round(v * 2.0)) <= tol
+
+
+def is_close_quarter(v: float, tol: float = EPS) -> bool:
+    return abs(v * 4.0 - round(v * 4.0)) <= tol
+
+
+def is_thin_thickness(d: float, tol: float = EPS) -> bool:
+    return any(abs(d - tv) <= tol for tv in VALID_THIN_THICKNESSES)
 
 
 def face_geom_dims(face: str, dx: float, dy: float, dz: float) -> tuple[float, float]:
@@ -283,6 +292,7 @@ def validate_java_block_bbmodel(
     check_display: bool,
     strict_cull: bool = False,
     allow_centered_multiblock: bool = False,
+    allow_nonsquare: bool = False,
 ) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -295,6 +305,11 @@ def validate_java_block_bbmodel(
     res = data.get("resolution", {})
     res_w = float(res.get("width", 16))
     res_h = float(res.get("height", 16))
+    if not allow_nonsquare and abs(res_w - res_h) > EPS:
+        errors.append(
+            f"Project UV resolution is non-square ({res_w:g}x{res_h:g}). Java block models require square "
+            f"power-of-two textures (e.g. 16x16, 32x32, 64x64) unless --allow-nonsquare is passed."
+        )
 
     textures = data.get("textures", [])
     decoded_imgs: dict[int, Image.Image | None] = {}
@@ -304,6 +319,11 @@ def validate_java_block_bbmodel(
         if img is None:
             warnings.append(f"Texture[{idx}] ('{tex.get('name', 'unnamed')}') image could not be decoded for pixel checks.")
         else:
+            if not allow_nonsquare and img.width != img.height:
+                errors.append(
+                    f"Texture[{idx}] ('{tex.get('name', 'unnamed')}') bitmap is non-square ({img.width}x{img.height}); "
+                    f"use a square power-of-two atlas (e.g. 16x16, 32x32, 64x64) unless --allow-nonsquare is passed."
+                )
             if abs(img.width - res_w) > EPS or abs(img.height - res_h) > EPS:
                 errors.append(
                     f"Texture[{idx}] ('{tex.get('name', 'unnamed')}') bitmap is {img.width}x{img.height} "
@@ -320,18 +340,37 @@ def validate_java_block_bbmodel(
         cname = str(c.get("name", f"cube_{idx}"))
         f = [float(v) for v in c.get("from", [0, 0, 0])]
         t = [float(v) for v in c.get("to", [0, 0, 0])]
-
-        # 1. Java coordinate bounds [-16, 32]
-        for ax_name, fv, tv in zip(("X", "Y", "Z"), f, t):
-            if fv < -16.0 - EPS or fv > 32.0 + EPS or tv < -16.0 - EPS or tv > 32.0 + EPS:
-                errors.append(f"Cube '{cname}' {ax_name} range [{fv:g}, {tv:g}] exceeds Java bounds [-16, 32].")
-            if not (is_close_half(fv) and is_close_half(tv)):
-                warnings.append(f"Cube '{cname}' {ax_name} coordinates [{fv:g}, {tv:g}] are off the .0/.5 pixel grid.")
-
-        # 2. Zero 3D Mixels & 2-face planes
         dims = [abs(t[i] - f[i]) for i in range(3)]
         dx, dy, dz = dims
         zero_axes = [i for i, d in enumerate(dims) if d <= EPS]
+
+        # Single-axis thin trim/plate check: exactly 1 axis in {0.25, 0.5}, other 2 axes integer >= 1
+        thin_axes = [i for i, d in enumerate(dims) if is_thin_thickness(d)]
+        is_single_thin = (
+            len(zero_axes) == 0
+            and len(thin_axes) == 1
+            and all(
+                is_close_int(dims[i]) and dims[i] >= 1.0 - EPS
+                for i in range(3)
+                if i != thin_axes[0]
+            )
+        )
+        thin_axis = thin_axes[0] if is_single_thin else None
+
+        # 1. Java coordinate bounds [-16, 32]
+        for ax_idx, (ax_name, fv, tv) in enumerate(zip(("X", "Y", "Z"), f, t)):
+            if fv < -16.0 - EPS or fv > 32.0 + EPS or tv < -16.0 - EPS or tv > 32.0 + EPS:
+                errors.append(f"Cube '{cname}' {ax_name} range [{fv:g}, {tv:g}] exceeds Java bounds [-16, 32].")
+            if ax_idx == thin_axis:
+                if not (is_close_quarter(fv) and is_close_quarter(tv)):
+                    warnings.append(
+                        f"Thin cube '{cname}' {ax_name} coordinates [{fv:g}, {tv:g}] are off the .25/.5 pixel grid."
+                    )
+            else:
+                if not (is_close_half(fv) and is_close_half(tv)):
+                    warnings.append(f"Cube '{cname}' {ax_name} coordinates [{fv:g}, {tv:g}] are off the .0/.5 pixel grid.")
+
+        # 2. Zero 3D Mixels & 2-face planes (allowing single-axis 0.25/0.5px thin trims)
         faces = c.get("faces", {})
 
         is_plane = False
@@ -352,11 +391,11 @@ def validate_java_block_bbmodel(
                     errors.append(f"Plane '{cname}' has zero-area edge face '{fn}' enabled (must set texture: null).")
             if not any(face_is_enabled(faces.get(fn)) for fn in valid_pair):
                 warnings.append(f"Plane '{cname}' has no visible face enabled.")
-        else:
+        elif not is_single_thin:
             for ax_name, d in zip(("X", "Y", "Z"), dims):
                 if not is_close_int(d) or d < 1.0 - EPS:
                     errors.append(
-                        f"Cube '{cname}' {ax_name} size {d:g} is not an integer >= 1 (3D Mixel)."
+                        f"Cube '{cname}' {ax_name} size {d:g} is not an integer >= 1 (3D Mixel; only single-axis 0.25/0.5px thin trims are exempt)."
                     )
 
         inflate = float(c.get("inflate", 0.0))
@@ -396,10 +435,18 @@ def validate_java_block_bbmodel(
             sx = tex_w / res_w
             sy = tex_h / res_h
 
+            fw, fh = face_geom_dims(fn, dx, dy, dz)
+            uv_rot = int(fdata.get("rotation", 0) or 0) % 360
+            exp_u, exp_v = (fh, fw) if uv_rot in (90, 270) else (fw, fh)
+            u_is_thin = is_single_thin and is_thin_thickness(exp_u)
+            v_is_thin = is_single_thin and is_thin_thickness(exp_v)
+
             u1, v1, u2, v2 = float(uv[0]) * sx, float(uv[1]) * sy, float(uv[2]) * sx, float(uv[3]) * sy
-            if not all(is_close_int(val) for val in (u1, v1, u2, v2)):
+            u_ok = (is_close_quarter(u1) and is_close_quarter(u2)) if u_is_thin else (is_close_int(u1) and is_close_int(u2))
+            v_ok = (is_close_quarter(v1) and is_close_quarter(v2)) if v_is_thin else (is_close_int(v1) and is_close_int(v2))
+            if not (u_ok and v_ok):
                 errors.append(
-                    f"Cube '{cname}' face '{fn}' UV {[round(u1,3), round(v1,3), round(u2,3), round(v2,3)]}px is not integer-aligned."
+                    f"Cube '{cname}' face '{fn}' UV {[round(u1,3), round(v1,3), round(u2,3), round(v2,3)]}px is not properly pixel-aligned."
                 )
 
             lo_u, hi_u = min(u1, u2), max(u1, u2)
@@ -409,9 +456,6 @@ def validate_java_block_bbmodel(
                     f"Cube '{cname}' face '{fn}' UV [{lo_u:g}, {lo_v:g}, {hi_u:g}, {hi_v:g}] exceeds texture {tex_w:g}x{tex_h:g}."
                 )
 
-            fw, fh = face_geom_dims(fn, dx, dy, dz)
-            uv_rot = int(fdata.get("rotation", 0) or 0) % 360
-            exp_u, exp_v = (fh, fw) if uv_rot in (90, 270) else (fw, fh)
             uv_w, uv_h = hi_u - lo_u, hi_v - lo_v
             if abs(uv_w - exp_u) > EPS or abs(uv_h - exp_v) > EPS:
                 errors.append(
@@ -419,8 +463,11 @@ def validate_java_block_bbmodel(
                 )
 
             # Check actual pixels in mapped rectangle
-            if img is not None and lo_u >= 0 and lo_v >= 0 and hi_u <= img.width and hi_v <= img.height:
-                iu0, iv0, iu1, iv1 = int(round(lo_u)), int(round(lo_v)), int(round(hi_u)), int(round(hi_v))
+            if img is not None and lo_u >= -EPS and lo_v >= -EPS and hi_u <= img.width + EPS and hi_v <= img.height + EPS:
+                iu0 = max(0, int(math.floor(lo_u + EPS)))
+                iv0 = max(0, int(math.floor(lo_v + EPS)))
+                iu1 = min(img.width, int(math.ceil(hi_u - EPS)))
+                iv1 = min(img.height, int(math.ceil(hi_v - EPS)))
                 if iu1 > iu0 and iv1 > iv0:
                     crop = img.crop((iu0, iv0, iu1, iv1))
                     pixels = crop.get_flattened_data() if hasattr(crop, "get_flattened_data") else crop.getdata()
@@ -511,6 +558,7 @@ def main() -> int:
     parser.add_argument("--check-display", action="store_true", help="Warn if core Java display slots are missing")
     parser.add_argument("--strict-cull", action="store_true", help="Treat 100%% occluded static internal faces as ERROR instead of WARNING")
     parser.add_argument("--allow-centered-multiblock", action="store_true", help="Allow 2-block models centered across [-8..24]")
+    parser.add_argument("--allow-nonsquare", action="store_true", help="Allow non-square textures for java_block models")
     args = parser.parse_args()
 
     bb_path = Path(args.bbmodel)
@@ -531,6 +579,7 @@ def main() -> int:
             args.check_display,
             args.strict_cull,
             args.allow_centered_multiblock,
+            args.allow_nonsquare,
         )
         errors.extend(e)
         warnings.extend(w)

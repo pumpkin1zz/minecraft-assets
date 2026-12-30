@@ -12,6 +12,7 @@ Key properties:
   - Unified pixel scale across SIDE, FRONT, and TOP so heights/widths align identically.
   - Pure flat solid base-color fills (no dark wireframe outlines around cubes).
   - Supports per-face color overrides via "face_colors": {"up": "oak_lid", ...}.
+  - Supports per-face pixel cutouts on solid cubes via "face_cutouts": {"sides": [...], "up": [...], "all": [...]}.
   - Supports optional "variants" mode (renders full Side + Front + Top + Silhouette per variant).
   - Supports --origin block (java_block, [0..16]) and --origin center (entity, [-8..8]).
 """
@@ -122,7 +123,7 @@ VIEW_CAM_DIRS: dict[str, tuple[float, float, float]] = {
 }
 
 
-def cube_faces_3d(elem: dict[str, Any]) -> list[tuple[str, list[tuple[float, float, float]], bool, bool, tuple[float, float, float] | None, str | None]]:
+def cube_faces_3d(elem: dict[str, Any]) -> list[tuple[str, list[tuple[float, float, float]], bool, bool, tuple[float, float, float] | None, str | None, bool]]:
     f = [float(v) for v in elem["from"]]
     t = [float(v) for v in elem["to"]]
     inf = float(elem.get("inflate", 0.0))
@@ -144,7 +145,7 @@ def cube_faces_3d(elem: dict[str, Any]) -> list[tuple[str, list[tuple[float, flo
     if is_plane and isinstance(cutout, list) and cutout:
         h_rows = len(cutout)
         w_cols = len(cutout[0])
-        sub_faces: list[tuple[str, list[tuple[float, float, float]], bool, bool, tuple[float, float, float] | None, str | None]] = []
+        sub_faces: list[tuple[str, list[tuple[float, float, float]], bool, bool, tuple[float, float, float] | None, str | None, bool]] = []
         if dx < EPS:
             du, dv = dz / w_cols, dy / h_rows
             cand_names = [fn for fn in ("east", "west") if (only_faces is None or fn in only_faces)] or ["east"]
@@ -157,7 +158,7 @@ def cube_faces_3d(elem: dict[str, Any]) -> list[tuple[str, list[tuple[float, flo
                     yb, ya = y1 - ri * dv, y1 - (ri + 1) * dv
                     pts = [rotate_point((x0, ya, za), origin, rot), rotate_point((x0, ya, zb), origin, rot),
                            rotate_point((x0, yb, zb), origin, rot), rotate_point((x0, yb, za), origin, rot)]
-                    sub_faces.append((cand_names[0], pts, True, is_rotated, cull_n, None if ch == "#" else ch))
+                    sub_faces.append((cand_names[0], pts, True, is_rotated, cull_n, None if ch == "#" else ch, False))
             return sub_faces
         if dz < EPS:
             du, dv = dx / w_cols, dy / h_rows
@@ -171,7 +172,7 @@ def cube_faces_3d(elem: dict[str, Any]) -> list[tuple[str, list[tuple[float, flo
                     yb, ya = y1 - ri * dv, y1 - (ri + 1) * dv
                     pts = [rotate_point((xa, ya, z0), origin, rot), rotate_point((xb, ya, z0), origin, rot),
                            rotate_point((xb, yb, z0), origin, rot), rotate_point((xa, yb, z0), origin, rot)]
-                    sub_faces.append((cand_names[0], pts, True, is_rotated, cull_n, None if ch == "#" else ch))
+                    sub_faces.append((cand_names[0], pts, True, is_rotated, cull_n, None if ch == "#" else ch, False))
             return sub_faces
         if dy < EPS:
             du, dv = dx / w_cols, dz / h_rows
@@ -185,7 +186,7 @@ def cube_faces_3d(elem: dict[str, Any]) -> list[tuple[str, list[tuple[float, flo
                     za, zb = z0 + ri * dv, z0 + (ri + 1) * dv
                     pts = [rotate_point((xa, y0, za), origin, rot), rotate_point((xb, y0, za), origin, rot),
                            rotate_point((xb, y0, zb), origin, rot), rotate_point((xa, y0, zb), origin, rot)]
-                    sub_faces.append((cand_names[0], pts, True, is_rotated, cull_n, None if ch == "#" else ch))
+                    sub_faces.append((cand_names[0], pts, True, is_rotated, cull_n, None if ch == "#" else ch, False))
             return sub_faces
 
     corners = {
@@ -208,14 +209,81 @@ def cube_faces_3d(elem: dict[str, Any]) -> list[tuple[str, list[tuple[float, flo
         ("down", [rc["000"], rc["100"], rc["101"], rc["001"]], dx >= EPS and dz >= EPS),
         ("up", [rc["010"], rc["110"], rc["111"], rc["011"]], dx >= EPS and dz >= EPS),
     ]
-    out: list[tuple[str, list[tuple[float, float, float]], bool, bool, tuple[float, float, float] | None, str | None]] = []
+
+    face_cutouts = elem.get("face_cutouts") if isinstance(elem.get("face_cutouts"), dict) else {}
+    fallback_cube_cutout = cutout if (not is_plane and isinstance(cutout, list) and cutout) else None
+    has_cube_cutouts = bool(face_cutouts) or (fallback_cube_cutout is not None)
+
+    def get_face_cutout(fname: str) -> list[str] | None:
+        if fname in face_cutouts:
+            fc = face_cutouts[fname]
+            return fc if isinstance(fc, list) and fc else None
+        if fname in ("north", "south", "east", "west") and "sides" in face_cutouts:
+            fc = face_cutouts["sides"]
+            return fc if isinstance(fc, list) and fc else None
+        if "all" in face_cutouts:
+            fc = face_cutouts["all"]
+            return fc if isinstance(fc, list) and fc else None
+        return fallback_cube_cutout
+
+    def emit_face_cutout_quads(
+        fname: str, grid: list[str]
+    ) -> list[tuple[str, list[tuple[float, float, float]], bool, bool, tuple[float, float, float] | None, str | None, bool]]:
+        h_rows = len(grid)
+        w_cols = len(grid[0])
+        cull_n = rot_normal(fname)
+        quads: list[tuple[str, list[tuple[float, float, float]], bool, bool, tuple[float, float, float] | None, str | None, bool]] = []
+        for ri, row in enumerate(grid):
+            for ci, ch in enumerate(row):
+                if ch in (".", " "):
+                    continue
+                u0_f, u1_f = ci / w_cols, (ci + 1) / w_cols
+                v0_f, v1_f = ri / h_rows, (ri + 1) / h_rows
+                if fname == "north":
+                    # Looking from -Z toward +Z: left is +X, right is -X, top is +Y
+                    xa, xb = x1 - u1_f * dx, x1 - u0_f * dx
+                    ya, yb = y1 - v1_f * dy, y1 - v0_f * dy
+                    pts = [(xa, ya, z0), (xb, ya, z0), (xb, yb, z0), (xa, yb, z0)]
+                elif fname == "south":
+                    # Looking from +Z toward -Z: left is -X, right is +X, top is +Y
+                    xa, xb = x0 + u0_f * dx, x0 + u1_f * dx
+                    ya, yb = y1 - v1_f * dy, y1 - v0_f * dy
+                    pts = [(xa, ya, z1), (xb, ya, z1), (xb, yb, z1), (xa, yb, z1)]
+                elif fname == "east":
+                    # Looking from +X toward -X: left is +Z, right is -Z, top is +Y
+                    za, zb = z1 - u1_f * dz, z1 - u0_f * dz
+                    ya, yb = y1 - v1_f * dy, y1 - v0_f * dy
+                    pts = [(x1, ya, za), (x1, ya, zb), (x1, yb, zb), (x1, yb, za)]
+                elif fname == "west":
+                    # Looking from -X toward +X: left is -Z, right is +Z, top is +Y
+                    za, zb = z0 + u0_f * dz, z0 + u1_f * dz
+                    ya, yb = y1 - v1_f * dy, y1 - v0_f * dy
+                    pts = [(x0, ya, za), (x0, ya, zb), (x0, yb, zb), (x0, yb, za)]
+                elif fname == "up":
+                    # Looking from +Y down: left is -X, right is +X, top is -Z (Front -> Up)
+                    xa, xb = x0 + u0_f * dx, x0 + u1_f * dx
+                    za, zb = z0 + v0_f * dz, z0 + v1_f * dz
+                    pts = [(xa, y1, za), (xb, y1, za), (xb, y1, zb), (xa, y1, zb)]
+                else:  # down
+                    xa, xb = x0 + u0_f * dx, x0 + u1_f * dx
+                    za, zb = z1 - v1_f * dz, z1 - v0_f * dz
+                    pts = [(xa, y0, za), (xb, y0, za), (xb, y0, zb), (xa, y0, zb)]
+                rpts = [rotate_point(p, origin, rot) for p in pts]
+                quads.append((fname, rpts, False, is_rotated, cull_n, None if ch == "#" else ch, True))
+        return quads
+
+    out: list[tuple[str, list[tuple[float, float, float]], bool, bool, tuple[float, float, float] | None, str | None, bool]] = []
     for name, pts, non_zero in raw_faces:
         if not non_zero:
             continue
         if only_faces is not None and name not in only_faces:
             continue
-        cull_n = rot_normal(name) if only_faces is not None else None
-        out.append((name, pts, is_plane, is_rotated, cull_n, None))
+        fc = get_face_cutout(name)
+        if fc is not None:
+            out.extend(emit_face_cutout_quads(name, fc))
+            continue
+        cull_n = rot_normal(name) if (only_faces is not None or has_cube_cutouts) else None
+        out.append((name, pts, is_plane, is_rotated, cull_n, None, has_cube_cutouts))
     return out
 
 
@@ -226,7 +294,7 @@ def compute_model_extents(
     ys: list[float] = []
     zs: list[float] = []
     for elem in elements:
-        for _, pts, _, _, _, _ in cube_faces_3d(elem):
+        for _, pts, _, _, _, _, _ in cube_faces_3d(elem):
             for x, y, z in pts:
                 xs.append(x)
                 ys.append(y)
@@ -269,7 +337,7 @@ def collect_projected_polys(
         base_rgb = parse_color(elem.get("color"), palette, idx)
         face_colors = elem.get("face_colors") if isinstance(elem.get("face_colors"), dict) else {}
 
-        for fname, pts3d, is_plane, is_rotated, cull_n, ch_key in cube_faces_3d(elem):
+        for fname, pts3d, is_plane, is_rotated, cull_n, ch_key, cull_in_sil in cube_faces_3d(elem):
             proj = [project_point(p, view) for p in pts3d]
             depth = sum(p[2] for p in proj) / len(proj)
             pts2d = [to_px(p[0], p[1]) for p in proj]
@@ -293,8 +361,8 @@ def collect_projected_polys(
                     polys.append((depth + 0.02, pts2d, col, True))
                 continue
 
-            # Backface culling for single-sided inward planes (matches OpenGL cutout behavior!)
-            if cull_n is not None and not silhouette:
+            # Backface culling for single-sided inward planes and cutout solid cubes
+            if cull_n is not None and (not silhouette or cull_in_sil):
                 dot = cull_n[0] * cam_dir[0] + cull_n[1] * cam_dir[1] + cull_n[2] * cam_dir[2]
                 if dot <= EPS:
                     continue

@@ -1,45 +1,44 @@
 ---
 name: minecraft-assets
 description: >-
-  制作、重构或审查符合原版 Mojang 16x 风格的 Minecraft 美术资产：方块 3D 模型（java_block）、物品模型（2D 图标与 3D 展示位）、实体与 GeckoLib 骨骼模型、关键帧动画，以及纯 Python 像素网格生成的方块/物品/模型纹理贴图。
+  制作或审查符合原版 Mojang 16x 风格的 Minecraft 方块 3D 模型（java_block）
+  与基础像素纹理贴图（物品 16×16 图标、方块无缝平铺贴图、模型贴图精绘）：目标、原则与验收。
 ---
 
-# Minecraft 资产制作工作流（`minecraft-assets`）
+# Minecraft 原版方块模型与基础纹理规范
 
-本 Skill 是 Minecraft 16x 原版风格美术资产的总路由中枢。每次任务只按需读取命中的子管线文档与对应参考手册，避免无关规则稀释注意力。
+本 Skill 仅覆盖两类资产——**原版 16x 方块 3D 模型（`java_block`）**与**基础 16x 像素纹理绘制**，全流程围绕**目标—原则—验收**执行，工具脚本统一位于 `<skill_dir>/scripts/`。
 
-## 任务分流路由（按资产类型按需读取）
+## 任务分流
 
-| 用户目标 / 资产类型 | 必读子管线 | 当前成熟度 |
-| :--- | :--- | :--- |
-| **方块 3D 模型**（道具、家具、装饰、植物、作物、容器、`java_block` `.bbmodel`） | [`workflows/block-model.md`](workflows/block-model.md) | ✅ 已打磨定型 |
-| **像素纹理绘制**（方块无缝平铺贴图、物品 `16×16` 图标、为已有模型精细上色） | [`workflows/texture-art.md`](workflows/texture-art.md) | ✅ 已建完整 6 步闭环（待实战打磨） |
-| **3D 物品模型**（手持武器/工具/饰品建模与 `display` 7 大展示位调试） | [`workflows/item-model.md`](workflows/item-model.md) | 🗓️ 骨架预留 |
-| **实体模型**（原版 `modded_entity` 与 GeckoLib 骨骼/枢轴/Box UV 生物模型） | [`workflows/entity-model.md`](workflows/entity-model.md) | 🗓️ 骨架预留 |
-| **关键帧动画**（GeckoLib 生物待机/移动/攻击及方块开关交互动画） | [`workflows/animation.md`](workflows/animation.md) | 🗓️ 骨架预留 |
+| 资产类型 | 必读管线 |
+| :--- | :--- |
+| **方块 3D 模型**（摆件、家具、装饰、植物、作物、容器、`java_block` `.bbmodel`） | [`workflows/block-model.md`](workflows/block-model.md) |
+| **基础像素纹理**（物品 `16×16` 图标、方块 `16×16` 无缝平铺、模型原地精绘） | [`workflows/texture-art.md`](workflows/texture-art.md) |
 
-> **跨管线协作原则**：若任务同时涉及“建模 + 精细画贴图”，先跑完对应建模管线的白模与 1:1 固有色 UV 排布，再切入 [`workflows/texture-art.md`](workflows/texture-art.md) 在原 UV 岛内精绘升级，绝不返工拆 UV。
+> **建模 + 精绘组合任务**：先完成方块模型的白模定形与固有色 1:1 UV 排布，再切入 [`workflows/texture-art.md`](workflows/texture-art.md) 在原 UV 岛内精绘，绝不返工拆 UV。
 
-## 全局核心风格不变量
+## 目标（Goal）
 
-以下原则贯穿所有 5 条资产管线，不得违背：
-1. **严格 `16x` 密度，零 Mixels**：1 建模单位 = 1 贴图像素（`16x` 指像素密度而非写死 `16×16` 画布）；3D 立方体尺寸全为 `≥ 1` 整数，不拉伸 UV，不过度膨胀，不在局部混用高密度像素。
-2. **体块极简，轮廓先行**：用最少元素表达清晰剪影；球体与圆柱概括为单个方块元素，斜面用单次经典角度旋转表现；细薄/镂空结构优先用 **2 面平面 + 硬边二值透明**，玻璃容器与发光光晕优先用 **背面剔除内向透视壳**。
-3. **纯 Python 声明式像素纹理**：纹理绘制与图集打包统一以纯 Python 像素网格脚本（`compile_pixel_atlas.py`）为核心，零外部绘图软件依赖；常规 3D 建模先以 **固有色纯色** 分区定形并锁死 1:1 UV 岛，需要精细材质时再原地精绘。
-4. **标准朝向与世界对齐**：正面朝北（North，`-Z`）；单格方块居中 `[0..16]` 落地 `Y = 0`，耕地作物按原版 `crop.json` 沉降至 `Y = -1`；2 格宽/高/长方块锚定主格 `[0..16]` 单向延伸至 `[16..32]`（严禁横跨居中 `[-8..24]`）。
-5. **先图后模，双门禁交付**：建模类任务须先出 2×2 正交三视图并等待用户确认；任何交付物均须通过自动化脚本校验与多视角/审计图肉眼终审。
+1. **先对齐结构再动工**：方块建模先交付语义结构部位表与 2×2 正交三视图并等待用户确认；基础纹理先确立画布规格、剪影轮廓与部位材质分工。
+2. **结构清晰、原版 16x 可辨**：关键辨识部件无遗漏、几何体块克制、色阶通透，贴合 Minecraft 原版风格且游戏内一眼可辨。
+3. **脚本校验 + 视觉审图双铁证交付**：绝不凭口头判断交差，每份产出均须通过自动化脚本 `0 errors` 校验与代理亲看截图核验。
 
-## 共享参考库与工具脚本（按需查阅）
+## 原则（Principles）
 
-> 以下命令中 `<skill_dir>` 均指本 `SKILL.md` 所在的技能根目录。
+1. **严格 `16x` 像素密度，零 Mixels**：1 建模单位 = 1 贴图像素，图集取正方形 2 的幂次（`16×16` / `32×32` / `64×64`）；主体 3D 立方体全轴 `≥ 1` 整数（单轴薄饰件允许厚度轴取 `0.5` 或 `0.25`，另两主轴仍须 `≥ 1` 整数且薄边 UV 1:1 裁取）；严禁拉伸 UV 或局部混用高密度像素。
+2. **结构清晰，体块极简**：先按真实物理与功能构造拆清核心辨识部件，再以原版 16x 语言分级落地——决定轮廓与层次的关键结构用独立体块、收口、套壳或 2 面平面，纯表面细纹收进贴图；曲面概括为规整方块，斜面限经典单轴角（`{-45, -22.5, 0, 22.5, 45}`），细薄镂空用 **2 面平面 + 硬边二值透明（`0 / 255`）**，外露面严禁共面闪烁（Z-fighting）。
+3. **标准网格对齐与面剔除**：正面朝北（`-Z`）；单格居中 `[0..16]` 落地 `Y = 0`（耕地作物沉降 `Y = -1`）；多格方块锚定主格 `[0..16]` 单向延伸至 `[16..32]`，严禁横跨 `[-8..24]`；永久遮挡的静态内部面与 2 面平面 4 个零面积边一律剔除。
+4. **纯 Python 声明式纹理与原版着色**：所有纹理与 UV 图集统一由 `compile_pixel_atlas.py` 生成（零外部绘图软件依赖）；常规建模先以固有色纯色锁 1:1 UV；精细纹理遵守统一光源、受控色板、Hue-shift 色阶与硬边透明，不用纯黑 `#000000` 死描边，清零 Banding / Pillow / Pancake / Jaggies。
 
-- **美学总纲（建模 + 纹理共通）**：[`references/minecraft-style-guide.md`](references/minecraft-style-guide.md)
-- **原版 16x 物理材质像素表达指南**：[`references/material-rendering-guide.md`](references/material-rendering-guide.md)
-- **`java_block` 量化工程基准**：[`references/vanilla-quantitative-benchmarks.md`](references/vanilla-quantitative-benchmarks.md)
-- **植物、花卉、农作物与盆栽构型**：[`references/botanical-modeling.md`](references/botanical-modeling.md)
-- **Blockbench `java_block` MCP 实操手册**：[`references/java-block-mcp.md`](references/java-block-mcp.md)
-- **Step 0 正交三视图渲染器**：[`scripts/render_blueprint.py`](scripts/render_blueprint.py)（支持 `--origin block` 与 `--origin center`）
-- **纯 Python 像素网格与图集编译器**：[`scripts/compile_pixel_atlas.py`](scripts/compile_pixel_atlas.py)（支持固有色/精细网格、双层材质×明度合成、过程分解图、背包格与 `3×3`/3D 方块预览）
-- **3D 模型红绿门禁校验器**：[`scripts/validate_model.py`](scripts/validate_model.py)（按 `--format` 分发校验规则）
-- **像素纹理红绿门禁校验器**：[`scripts/validate_texture.py`](scripts/validate_texture.py)（按 `--kind item/block/model` 校验尺寸、Alpha、色阶、噪点与无缝平铺）
-- **分管线评测考题集**：[`evals/benchmarks.md`](evals/benchmarks.md)
+## 验收（Verification）
+
+- **方块 3D 模型**（全部通过方可交付）：
+  1. 语义结构部位表与 `render_blueprint.py` 2×2 正交三视图已经用户确认（除非用户明确要求跳过）；
+  2. `compile_pixel_atlas.py` 零报错产出 `.png` 与 `_uv.json`，审计图亲看无色区混淆或悬浮杂点；
+  3. `validate_model.py --format java_block` 返回 `0 errors`，且 `.bbmodel` 内嵌纹理与磁盘 `.png` 字节一致；
+  4. 离线视口亲看至少 **4 个视角**，对照结构部位表逐件确认无遗漏、接地稳、2 面正反重合且零穿模/闪烁。
+- **基础像素纹理**（全部通过方可交付）：
+  1. `compile_pixel_atlas.py` 零报错产出 `.png`、审计图及对应必交预览（物品含 5 阶段过程图，方块含 `3×3` 平铺墙+3D 等轴块，模型精绘回贴重导 `.bbmodel` 并复拍 4 视角）；
+  2. `validate_texture.py` 返回 `0 errors`，全部 `WARNING` 已逐条核复或修正；
+  3. 亲看审计与场景预览图，确认 `1×` 浅/深底可辨、黑白灰图光源统一且材质分层、轮廓达标且零像素病与平铺穿帮。

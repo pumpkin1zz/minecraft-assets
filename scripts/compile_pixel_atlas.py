@@ -111,43 +111,92 @@ def auto_pack_islands(
     canvas_w: int,
     canvas_h: int,
     fixed_rects: list[tuple[int, int, int, int]],
-    to_pack: list[tuple[str, int, int]],
-) -> dict[str, tuple[int, int]]:
-    occupied = [[False] * canvas_w for _ in range(canvas_h)]
-    for x0, y0, w, h in fixed_rects:
-        for yy in range(y0, y0 + h):
-            for xx in range(x0, x0 + w):
-                occupied[yy][xx] = True
+    to_pack: list[tuple[str, int, int] | tuple[str, int, int, bool]],
+    allow_rotate: bool = False,
+) -> dict[str, tuple[int, int] | tuple[int, int, bool]]:
+    def try_pack(
+        items: list[tuple[str, int, int, bool]],
+        sort_key_mode: str,
+        prefer_min_y_orient: bool,
+    ) -> dict[str, tuple[int, int, bool]] | None:
+        occupied = [[False] * canvas_w for _ in range(canvas_h)]
+        for x0, y0, w, h in fixed_rects:
+            for yy in range(y0, y0 + h):
+                for xx in range(x0, x0 + w):
+                    occupied[yy][xx] = True
 
-    placed: dict[str, tuple[int, int]] = {}
-    for name, w, h in sorted(to_pack, key=lambda item: (-item[2], -item[1], item[0])):
-        found = None
-        for y in range(0, canvas_h - h + 1):
-            for x in range(0, canvas_w - w + 1):
-                fits = True
-                for yy in range(y, y + h):
-                    row = occupied[yy]
-                    for xx in range(x, x + w):
-                        if row[xx]:
-                            fits = False
+        if sort_key_mode == "max_side":
+            ordered = sorted(items, key=lambda it: (-max(it[1], it[2]), -(it[1] * it[2]), it[0]))
+        else:
+            ordered = sorted(items, key=lambda it: (-it[2], -it[1], it[0]))
+
+        def find_spot(pw: int, ph: int) -> tuple[int, int] | None:
+            if pw > canvas_w or ph > canvas_h:
+                return None
+            for y in range(0, canvas_h - ph + 1):
+                for x in range(0, canvas_w - pw + 1):
+                    fits = True
+                    for yy in range(y, y + ph):
+                        row = occupied[yy]
+                        for xx in range(x, x + pw):
+                            if row[xx]:
+                                fits = False
+                                break
+                        if not fits:
                             break
-                    if not fits:
-                        break
-                if fits:
-                    found = (x, y)
-                    break
-            if found is not None:
-                break
-        if found is None:
-            raise ValueError(
-                f"Auto-pack failed: island '{name}' ({w}x{h}) does not fit in {canvas_w}x{canvas_h} canvas."
-            )
-        px, py = found
-        for yy in range(py, py + h):
-            for xx in range(px, px + w):
-                occupied[yy][xx] = True
-        placed[name] = (px, py)
-    return placed
+                    if fits:
+                        return (x, y)
+            return None
+
+        placed_map: dict[str, tuple[int, int, bool]] = {}
+        for name, w, h, can_rot in ordered:
+            cands: list[tuple[int, int, int, int, bool]] = []
+            s0 = find_spot(w, h)
+            if s0 is not None:
+                cands.append((s0[0], s0[1], w, h, False))
+            if can_rot and w != h and (prefer_min_y_orient or s0 is None):
+                s1 = find_spot(h, w)
+                if s1 is not None:
+                    cands.append((s1[0], s1[1], h, w, True))
+            if not cands:
+                return None
+            if prefer_min_y_orient and len(cands) > 1:
+                cands.sort(key=lambda c: (c[1] + c[3], c[1], c[0], 1 if c[4] else 0))
+            px, py, pw, ph, is_rot = cands[0]
+            for yy in range(py, py + ph):
+                for xx in range(px, px + pw):
+                    occupied[yy][xx] = True
+            placed_map[name] = (px, py, is_rot)
+        return placed_map
+
+    norm_items: list[tuple[str, int, int, bool]] = []
+    has_4tuple = False
+    for it in to_pack:
+        if len(it) == 4:
+            has_4tuple = True
+            norm_items.append((it[0], int(it[1]), int(it[2]), bool(it[3]) and allow_rotate))
+        else:
+            norm_items.append((it[0], int(it[1]), int(it[2]), allow_rotate))
+
+    res = try_pack(norm_items, "height", False)
+    if res is None and allow_rotate:
+        res = try_pack(norm_items, "max_side", True)
+    if res is None and allow_rotate:
+        res = try_pack(norm_items, "height", True)
+
+    if res is None:
+        tip = (
+            ""
+            if allow_rotate
+            else " (tip: retry with --allow-rotate or \"allow_rotate\": true for 90-degree rotation packing)"
+        )
+        raise ValueError(
+            f"Auto-pack failed: islands do not fit in {canvas_w}x{canvas_h} canvas.{tip}"
+        )
+
+    if not allow_rotate and not has_4tuple:
+        return {k: (v[0], v[1]) for k, v in res.items()}
+    return res
 
 
 def render_checker_bg(w: int, h: int, cell: int, c1: tuple[int, int, int], c2: tuple[int, int, int]) -> Image.Image:
@@ -294,6 +343,8 @@ def resolve_color_ref(
 
 def compile_atlas(
     spec: dict[str, Any],
+    allow_nonsquare_override: bool = False,
+    allow_rotate_override: bool = False,
 ) -> tuple[Image.Image, dict[str, dict[str, Any]], list[str], dict[str, Any]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -306,8 +357,16 @@ def compile_atlas(
         errors.append(f"Canvas size {canvas_w}x{canvas_h} is not a power of two >= 16 (e.g. 16, 32, 64).")
 
     allow_semi = bool(spec.get("allow_semi_transparent", False))
+    allow_nonsquare = bool(spec.get("allow_nonsquare", False)) or allow_nonsquare_override
+    allow_rotate = bool(spec.get("allow_rotate", False)) or allow_rotate_override
     mode = str(spec.get("mode", "auto")).lower()
     kind = str(spec.get("kind", "model")).lower()
+    if kind == "model" and canvas_w != canvas_h and not allow_nonsquare:
+        errors.append(
+            f"Canvas size {canvas_w}x{canvas_h} is non-square. Java block model atlases must be square power-of-two "
+            f"(e.g. 16x16, 32x32, 64x64) to avoid UV aspect distortion or animated-strip misdetection "
+            f"(pass --allow-nonsquare or set 'allow_nonsquare': true only if intentional)."
+        )
     light_dir = str(spec.get("light_dir", "Top-Left" if kind == "item" else "Top / Soft"))
     title = str(spec.get("title", "texture"))
 
@@ -326,6 +385,9 @@ def compile_atlas(
                 f"Palette key '{k}' has semi-transparent alpha={rgba[3]} (set allow_semi_transparent: true if intentional)."
             )
         palette[k] = rgba
+    # Match render_blueprint.py convention: '.' and ' ' default to transparent unless explicitly overridden
+    palette.setdefault(".", (0, 0, 0, 0))
+    palette.setdefault(" ", (0, 0, 0, 0))
 
     # Parse optional structured materials (Part + Physical Material + Base + Hue-shifted Ramp)
     raw_materials = spec.get("materials", {})
@@ -618,6 +680,7 @@ def compile_atlas(
                         final_2d[oy][ox] = new_c
 
         pos = isl.get("pos")
+        can_rot_island = bool(isl.get("allow_rotate", True))
         if pos is not None:
             if not (isinstance(pos, list) and len(pos) == 2 and all(isinstance(v, int) for v in pos)):
                 errors.append(f"Island '{name}' 'pos' must be [u, v] integers.")
@@ -630,7 +693,7 @@ def compile_atlas(
             else:
                 fixed_rects.append((u, v, w, h))
         else:
-            to_pack.append((name, w, h))
+            to_pack.append((name, w, h, can_rot_island))
 
         parsed_islands.append(
             {
@@ -650,7 +713,11 @@ def compile_atlas(
     if errors:
         raise ValueError("\n".join(f"ERROR: {e}" for e in errors))
 
-    packed_positions = auto_pack_islands(canvas_w, canvas_h, fixed_rects, to_pack) if to_pack else {}
+    packed_positions = (
+        auto_pack_islands(canvas_w, canvas_h, fixed_rects, to_pack, allow_rotate=allow_rotate)
+        if to_pack
+        else {}
+    )
 
     atlas = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
     sil_img = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
@@ -666,10 +733,21 @@ def compile_atlas(
     for isl in parsed_islands:
         name = isl["name"]
         w, h = isl["w"], isl["h"]
-        u, v = tuple(isl["pos"]) if isl["pos"] is not None else packed_positions[name]
+        if isl["pos"] is not None:
+            u, v, is_rot = isl["pos"][0], isl["pos"][1], False
+        else:
+            pinfo = packed_positions[name]
+            u, v = pinfo[0], pinfo[1]
+            is_rot = bool(pinfo[2]) if len(pinfo) == 3 else False
+
+        pw, ph = (h, w) if is_rot else (w, h)
         for ry in range(h):
             for rx in range(w):
-                tx, ty = u + rx, v + ry
+                if is_rot:
+                    # Rotate 90 deg CCW when storing so Blockbench UV rotation=90 (CW) restores original orientation
+                    tx, ty = u + ry, v + (w - 1 - rx)
+                else:
+                    tx, ty = u + rx, v + ry
                 if owner[ty][tx] is not None:
                     errors.append(
                         f"Overlap at pixel ({tx}, {ty}) between islands '{owner[ty][tx]}' and '{name}'."
@@ -682,13 +760,27 @@ def compile_atlas(
                     p_val[tx, ty] = isl["val"][ry][rx]
                     p_lut[tx, ty] = isl["lut"][ry][rx]
                     part_ids[ty][tx] = isl["pid"][ry][rx]
-        uv_manifest[name] = {
-            "pos": [u, v],
-            "size": [w, h],
-            "uv": [u, v, u + w, v + h],
-            "uv_mirror_x": [u + w, v, u, v + h],
-            "uv_mirror_y": [u, v + h, u + w, v],
-        }
+
+        if is_rot:
+            uv_manifest[name] = {
+                "pos": [u, v],
+                "size": [pw, ph],
+                "orig_size": [w, h],
+                "rotated": True,
+                "rotation": 90,
+                "uv": [u, v, u + pw, v + ph],
+                "uv_mirror_x": [u, v + ph, u + pw, v],
+                "uv_mirror_y": [u + pw, v, u, v + ph],
+            }
+        else:
+            uv_manifest[name] = {
+                "pos": [u, v],
+                "size": [w, h],
+                "rotation": 0,
+                "uv": [u, v, u + w, v + h],
+                "uv_mirror_x": [u + w, v, u, v + h],
+                "uv_mirror_y": [u, v + h, u + w, v],
+            }
 
     if errors:
         raise ValueError("\n".join(f"ERROR: {e}" for e in errors))
@@ -1070,6 +1162,8 @@ def main() -> int:
     parser.add_argument("--process-out", help="Output 5-stage process breakdown PNG path (recommended for all items)")
     parser.add_argument("--tile-island", help="Optional island name to render 3x3 tiling & 3D block preview")
     parser.add_argument("--show-grid", action="store_true", help="Overlay 1px grid lines between pixels in zoomed audit/process views")
+    parser.add_argument("--allow-rotate", action="store_true", help="Allow 90-degree rotation during auto-packing (emits rotation: 90 in UV manifest)")
+    parser.add_argument("--allow-nonsquare", action="store_true", help="Allow non-square power-of-two canvas for model atlases")
     args = parser.parse_args()
 
     spec_path = Path(args.spec)
@@ -1079,7 +1173,11 @@ def main() -> int:
 
     try:
         spec = json.loads(spec_path.read_text(encoding="utf-8"))
-        atlas, uv_manifest, warnings, meta = compile_atlas(spec)
+        atlas, uv_manifest, warnings, meta = compile_atlas(
+            spec,
+            allow_nonsquare_override=args.allow_nonsquare,
+            allow_rotate_override=args.allow_rotate,
+        )
     except Exception as exc:
         print(str(exc), file=sys.stderr)
         return 1
