@@ -84,7 +84,6 @@ git clone https://github.com/pumpkin1zz/minecraft-assets.git ./.agents/skills/mi
 
 安装完成后，直接用自然语言向代理提出需求即可触发对应管线，例如：
 * *“帮我做一个原版 16x 风格的橡木铁箍酒桶 Blockbench 方块模型”*
-* *“帮我画一组 16×16 原版风格的弯刀、菜刀和银汤勺物品纹理，并附五步过程图”*
 * *“帮我画一张 16×16 无缝平铺的青苔石砖方块贴图并检查 3×3 拼接效果”*
 
 ---
